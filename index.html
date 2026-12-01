@@ -9,7 +9,7 @@
   Die Hörstellen stehen weiter unten im Skript in der Liste STELLEN.
   Takte und Ziffern beziehen sich auf die Partitur im Video (Edition DigitalScores).
   Zeiten: Minuten:Sekunden, Zehntel erlaubt (z. B. '2:15.5').
-  Bearbeitungsmodus: Adresse mit #bearbeiten aufrufen.
+  Bearbeitungsmodus: Adresse mit #bearbeiten aufrufen. Dort lassen sich Stellen auch neu einfügen und löschen.
 -->
 <style>
   :root {
@@ -82,6 +82,12 @@
   #editOut { width: 100%; height: 90px; font: 12px/1.3 ui-monospace, Consolas, monospace; display: none; margin-top: 6px; }
   #editInfo { font-size: 12.5px; color: var(--muted); }
   .entry .edited { color: #1a7f37; font-weight: 600; }
+  #edit .eMeta { display: flex; gap: 6px; margin-bottom: 0; }
+  #edit .eMeta label { flex: 1; display: block; font-size: 12.5px; font-weight: 600; }
+  #edit .eMeta input { display: block; }
+  #edit .eMeta label:first-child { flex: 2; }
+  #edit .eMeta input { width: 100%; font: 13px system-ui, sans-serif; padding: 4px; margin: 2px 0 6px; border: 1px solid #c9a88e; border-radius: 4px; }
+  #eDel.armed { background: #b3261e; color: #fff; border-color: #b3261e; }
 </style>
 </head>
 <body>
@@ -119,6 +125,12 @@
       <div id="editInfo">Stelle in der Liste anklicken. Dann im richtigen Moment <b>S</b> (Start) bzw. <b>E</b> (Ende) drücken.</div>
       <div id="editTarget">–</div>
       <div id="editTimes">Start <b id="eStart">–</b> · Ende <b id="eEnd">–</b> · jetzt <b id="eNow">0:00.0</b></div>
+      <div class="row eMeta">
+        <label>Gruppe<input id="eGroup" type="text" list="eGroups"></label>
+        <label>Ziffer<input id="eZiffer" type="text"></label>
+        <label>Takte<input id="eTakte" type="text"></label>
+      </div>
+      <datalist id="eGroups"></datalist>
       <label class="eLab" for="eTitle">Titel:</label>
       <input id="eTitle" type="text">
       <label class="eLab" for="eText">Text (direkt bearbeiten):</label>
@@ -135,6 +147,10 @@
         <button data-nudge="s,0.5">Start +0.5</button>
         <button data-nudge="e,-0.5">Ende −0.5</button>
         <button data-nudge="e,0.5">Ende +0.5</button>
+      </div>
+      <div class="row">
+        <button id="eAdd" title="Leere Stelle nach der gewählten Stelle einfügen">+ Neue Stelle danach</button>
+        <button id="eDel" title="Gewählte Stelle löschen (zweimal klicken)">Stelle löschen</button>
       </div>
       <div class="row">
         <button id="ePublish">Auf Website speichern</button>
@@ -246,16 +262,37 @@ function fmt1(t) {
 STELLEN.forEach((e, i) => { e.i = i; e.s = sek(e.start); e.e = sek(e.ende); });
 
 // gespeicherte Bearbeitungen übernehmen (nur im Bearbeitungsmodus)
-const STORE = 'zauberlehrling-zeiten-v4';
-let saved = {};
+// Gespeichert wird die ganze Liste, damit auch neue und gelöschte Stellen erhalten bleiben.
+const STORE = 'zauberlehrling-liste-v5', OLD_STORE = 'zauberlehrling-zeiten-v4';
+const FIELDS = ['gruppe', 'titel', 'ziffer', 'takte', 's', 'e', 'text', 'note', 'edited', 'textEdited'];
+const norm = v => String(v == null ? '' : v).replace(/\\/g, '').replace(/'/g, '’').replace(/\s*\n\s*/g, ' ');
+const sig = e => [e.gruppe, e.titel, e.ziffer, e.takte, fmt1(e.s), fmt1(e.e), e.text].map(norm).join('|');
+function reindex() { STELLEN.forEach((e, i) => { e.i = i; }); }
+function snapshot() { return STELLEN.map(e => { const o = {}; FIELDS.forEach(k => { if (e[k] !== undefined) o[k] = e[k]; }); return o; }); }
+let localLoaded = false;
 if (EDIT) {
-  try { saved = JSON.parse(localStorage.getItem(STORE) || '{}'); } catch (err) { saved = {}; }
-  STELLEN.forEach(e => { const v = saved[e.i]; if (v) { if (v.s != null) { e.s = v.s; e.e = v.e; e.edited = true; } if (v.note) e.note = v.note; if (v.text != null) { e.text = v.text; e.titel = v.titel; e.textEdited = true; } } });
+  let st = null;
+  try { st = JSON.parse(localStorage.getItem(STORE) || 'null'); } catch (err) { st = null; }
+  // Nach dem Veröffentlichen: lokale Kopie verwerfen, sobald die Website den neuen Stand zeigt (spätestens nach 15 Minuten)
+  if (st && st.published && (st.list.map(sig).join('\n') === STELLEN.map(sig).join('\n') || Date.now() - st.published > 15 * 60 * 1000)) {
+    st = null; try { localStorage.removeItem(STORE); } catch (err) {}
+  }
+  if (st && Array.isArray(st.list)) {
+    STELLEN.length = 0; st.list.forEach(x => STELLEN.push(Object.assign({}, x)));
+    localLoaded = !st.published;
+  } else {
+    // ältere Speicherung (nach Position) übernehmen
+    let saved = {};
+    try { saved = JSON.parse(localStorage.getItem(OLD_STORE) || '{}'); } catch (err) { saved = {}; }
+    STELLEN.forEach(e => { const v = saved[e.i]; if (v) { if (v.s != null) { e.s = v.s; e.e = v.e; e.edited = true; } if (v.note) e.note = v.note; if (v.text != null) { e.text = v.text; e.titel = v.titel; e.textEdited = true; } localLoaded = true; } });
+  }
+  reindex();
 }
-function persist() {
-  const o = {};
-  STELLEN.forEach(e => { if (!(e.edited || e.note || e.textEdited)) return; const v = {}; if (e.edited) { v.s = e.s; v.e = e.e; } if (e.note) v.note = e.note; if (e.textEdited) { v.text = e.text; v.titel = e.titel; } o[e.i] = v; });
-  try { localStorage.setItem(STORE, JSON.stringify(o)); } catch (err) {}
+function persist(published) {
+  try {
+    localStorage.setItem(STORE, JSON.stringify({ list: snapshot(), published: published || 0 }));
+    localStorage.removeItem(OLD_STORE);
+  } catch (err) {}
 }
 
 /* ---------- Liste ---------- */
@@ -273,7 +310,8 @@ function refreshEntry(e) {
   const m = b.querySelector('.edited');
   if (m) m.textContent = (e.edited ? ' ✓ bearbeitet' : '') + (e.note ? ' ✎ Hinweis' : '');
 }
-(function renderList() {
+function renderList() {
+  listEl.innerHTML = ''; buttons.length = 0;
   const groups = [];
   STELLEN.forEach(e => {
     let g = groups.find(x => x.name === e.gruppe);
@@ -287,7 +325,7 @@ function refreshEntry(e) {
       const li = document.createElement('li');
       const b = document.createElement('button'); b.className = 'entry';
       b.innerHTML = '<span class="t"></span><span class="meta"></span>' + (EDIT ? '<span class="edited"></span>' : '') +
-                    (e.text ? '<span class="txt"></span>' : '');
+                    (e.text || EDIT ? '<span class="txt"></span>' : '');
       b.querySelector('.t').textContent = e.titel;
       if (e.text) b.querySelector('.txt').textContent = e.text;
       b.addEventListener('click', () => playEntry(e));
@@ -297,7 +335,8 @@ function refreshEntry(e) {
     });
     listEl.appendChild(ul);
   });
-})();
+}
+renderList();
 
 /* ---------- Layout und Zoom ---------- */
 let W = 0, H = 0, s = 1, tx = 0, ty = 0;
@@ -405,8 +444,8 @@ function playFrom(t, until) {
   player.playVideo();
 }
 function playEntry(e) {
-  if (!ready) return;
   selectEntry(e);
+  if (!ready) return;
   playFrom(e.s, $('stopAtEnd').checked ? e.e : null);
 }
 $('playBtn').onclick = togglePlay;
@@ -439,9 +478,16 @@ setInterval(() => {
 }, 100);
 
 /* ---------- Bearbeitungsmodus ---------- */
+let delArm = null;
 function updateEditPanel() {
   if (!current) return;
   const e = current;
+  if (delArm !== e) { delArm = null; $('eDel').textContent = 'Stelle löschen'; $('eDel').classList.remove('armed'); }
+  $('eGroup').value = e.gruppe || '';
+  $('eZiffer').value = e.ziffer || '';
+  $('eTakte').value = e.takte || '';
+  $('eGroups').innerHTML = '';
+  [...new Set(STELLEN.map(x => x.gruppe).filter(Boolean))].forEach(g => { const o = document.createElement('option'); o.value = g; $('eGroups').appendChild(o); });
   $('editTarget').textContent = e.titel + ' – ' + [e.ziffer ? 'Ziffer ' + e.ziffer : '', e.takte ? 'T. ' + e.takte : ''].filter(Boolean).join(', ');
   $('eStart').textContent = fmt1(e.s);
   $('eEnd').textContent = fmt1(e.e);
@@ -467,6 +513,34 @@ if (EDIT) {
   $('eNote').oninput = () => { if (!current) return; current.note = $('eNote').value; persist(); refreshEntry(current); };
   $('eTitle').oninput = () => { if (!current) return; current.titel = $('eTitle').value; current.textEdited = true; persist(); refreshEntry(current); };
   $('eText').oninput = () => { if (!current) return; current.text = $('eText').value; current.textEdited = true; persist(); refreshEntry(current); };
+  $('eZiffer').oninput = () => { if (!current) return; current.ziffer = $('eZiffer').value; current.textEdited = true; persist(); refreshEntry(current); };
+  $('eTakte').oninput = () => { if (!current) return; current.takte = $('eTakte').value; current.textEdited = true; persist(); refreshEntry(current); };
+  $('eGroup').oninput = () => { if (!current) return; current.gruppe = $('eGroup').value; current.textEdited = true; persist(); };
+  $('eGroup').onchange = () => { if (!current) return; const c = current; renderList(); selectEntry(c); };
+  if (localLoaded) $('editInfo').textContent = 'Ihre noch nicht veröffentlichten Änderungen wurden geladen.';
+
+  // Stelle einfügen und löschen
+  $('eAdd').onclick = () => {
+    const ref = current || STELLEN[STELLEN.length - 1];
+    const pos = current ? current.i + 1 : STELLEN.length;
+    const t = ref ? ref.e : (ready ? Math.round(player.getCurrentTime() * 10) / 10 : 0);
+    const n = { gruppe: ref ? ref.gruppe : 'Neue Gruppe', titel: 'Neue Stelle', ziffer: '', takte: '', s: t, e: t, text: '', edited: true, textEdited: true };
+    STELLEN.splice(pos, 0, n); reindex(); persist(); renderList(); selectEntry(n);
+    buttons[n.i].scrollIntoView({ block: 'nearest' });
+    $('eTitle').focus(); $('eTitle').select();
+    $('editInfo').textContent = 'Neue Stelle eingefügt. Titel, Text und Zeiten eintragen, dann «Auf Website speichern».';
+  };
+  $('eDel').onclick = () => {
+    if (!current) { $('editInfo').textContent = 'Zuerst die Stelle in der Liste anklicken, die gelöscht werden soll.'; return; }
+    if (delArm !== current) { delArm = current; $('eDel').textContent = 'Wirklich löschen? Nochmals klicken'; $('eDel').classList.add('armed'); return; }
+    const pos = current.i, titel = current.titel;
+    STELLEN.splice(pos, 1); reindex(); persist();
+    delArm = null; $('eDel').textContent = 'Stelle löschen'; $('eDel').classList.remove('armed');
+    current = null; renderList();
+    const next = STELLEN[Math.min(pos, STELLEN.length - 1)];
+    if (next) selectEntry(next); else { $('editTarget').textContent = '–'; $('now').textContent = ''; }
+    $('editInfo').textContent = '«' + titel + '» gelöscht. Mit «Auf Website speichern» wird die Löschung veröffentlicht.';
+  };
   const REPO = 'https://api.github.com/repos/unterrichtsmaterialien-musik/zauberlehrling/contents/index.html';
   const getTok = () => { try { return localStorage.getItem('zl-gh-token') || ''; } catch (err) { return ''; } };
   const b64e = s => { const u = new TextEncoder().encode(s); let bin = ''; for (let k = 0; k < u.length; k += 8192) bin += String.fromCharCode.apply(null, u.subarray(k, k + 8192)); return btoa(bin); };
@@ -487,6 +561,7 @@ if (EDIT) {
       const neu = src.slice(0, a) + exportText(true) + src.slice(b + 3);
       const w = await fetch(REPO, { method: 'PUT', headers: HD, body: JSON.stringify({ message: 'Zeiten und Texte aus dem Bearbeitungsmodus', content: b64e(neu), sha: j.sha, branch: 'main' }) });
       if (!w.ok) throw new Error('Speichern fehlgeschlagen (' + w.status + ')');
+      persist(Date.now());
       $('editInfo').textContent = 'Gespeichert. Die Schülerseite zeigt die Änderungen in etwa 1–2 Minuten.';
     } catch (err) {
       const bad = /\((401|403)\)/.test(err.message);
@@ -512,7 +587,7 @@ if (EDIT) {
   };
   $('eReset').onclick = () => {
     if (!window.confirmReset) { window.confirmReset = true; $('eReset').textContent = 'Wirklich verwerfen? Nochmals klicken'; return; }
-    try { localStorage.removeItem(STORE); } catch (err) {}
+    try { localStorage.removeItem(STORE); localStorage.removeItem(OLD_STORE); } catch (err) {}
     location.reload();
   };
 }
